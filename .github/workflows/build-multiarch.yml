@@ -42,6 +42,7 @@ jobs:
 
       # Apache publishes amd64 and arm64, so only 32-bit ARM is built here
       - name: Build and push the arm/v7 image
+        id: arm32
         uses: docker/build-push-action@v6
         with:
           context: ./${{ env.VERSION }}
@@ -51,14 +52,19 @@ jobs:
           cache-from: type=gha,scope=arm32v7
           cache-to: type=gha,mode=max,scope=arm32v7
 
+      # By digest, so another run pushing the same tag can't swap the image after its check
       - name: Start the arm/v7 image before it goes into the multi-arch tag
+        env:
+          ARM_DIGEST: ${{ steps.arm32.outputs.digest }}
         run: |
           docker run -d --name couchdb-check --platform linux/arm/v7 \
-            -e COUCHDB_USER=admin -e COUCHDB_PASSWORD=check "$DOCKER_REPO:$VERSION-arm32v7"
+            -e COUCHDB_USER=admin -e COUCHDB_PASSWORD=check "$DOCKER_REPO@$ARM_DIGEST"
           timeout 300 sh -c 'until docker exec couchdb-check curl -sf http://127.0.0.1:5984/_up; do sleep 5; done' \
             || { docker logs couchdb-check; exit 1; }
 
       - name: Create the multi-arch tag from our arm/v7 and Apache's amd64 and arm64
+        env:
+          ARM_DIGEST: ${{ steps.arm32.outputs.digest }}
         run: |
           official="couchdb:$VERSION"
           digest() {
@@ -69,7 +75,7 @@ jobs:
           arm64="$(digest arm64)"
           [ -n "$amd64" ] && [ -n "$arm64" ] || { echo "$official has no amd64 or arm64 image"; exit 1; }
           docker buildx imagetools create -t "$DOCKER_REPO:$VERSION" \
-            "$DOCKER_REPO:$VERSION-arm32v7" \
+            "$DOCKER_REPO@$ARM_DIGEST" \
             "$official@$amd64" \
             "$official@$arm64"
 
