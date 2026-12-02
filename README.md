@@ -8,6 +8,7 @@
 It is a fork of https://github.com/apache/couchdb-docker but for raspberrypi. This is an effort to dockerize CouchDB to be able to run on Raspberry Pi.
 
 # Supported Tags (Versions)
+* [3.5.3](3.5.3/README.md): one tag for `amd64`, `arm64` and `arm/v7`
 * [![](https://images.microbadger.com/badges/version/treehouses/rpi-couchdb:2.3.1.svg)](https://microbadger.com/images/treehouses/rpi-couchdb:2.3.1 "Get your own version badge on microbadger.com") [![](https://images.microbadger.com/badges/image/treehouses/rpi-couchdb:2.3.1.svg)](https://microbadger.com/images/treehouses/rpi-couchdb:2.3.1 "Get your own image badge on microbadger.com")
 * [![](https://images.microbadger.com/badges/version/treehouses/rpi-couchdb:2.3.0.svg)](https://microbadger.com/images/treehouses/rpi-couchdb:2.3.0 "Get your own version badge on microbadger.com") [![](https://images.microbadger.com/badges/image/treehouses/rpi-couchdb:2.3.0.svg)](https://microbadger.com/images/treehouses/rpi-couchdb:2.3.0 "Get your own image badge on microbadger.com")
 * [![](https://images.microbadger.com/badges/version/treehouses/rpi-couchdb:2.2.0.svg)](https://microbadger.com/images/treehouses/rpi-couchdb:2.2.0 "Get your own version badge on microbadger.com") [![](https://images.microbadger.com/badges/image/treehouses/rpi-couchdb:2.2.0.svg)](https://microbadger.com/images/treehouses/rpi-couchdb:2.2.0 "Get your own image badge on microbadger.com")
@@ -40,7 +41,7 @@ Credits to [Sahil Phule](https://github.com/sahilph) and [empeje](https://github
 ## How to use
 
 ```
-docker run -p 5984:5984 -d -e COUCHDB_USER=admin -e COUCHDB_PASSWORD=password treehouses/couchdb:2.1.0
+docker run -p 5984:5984 -d -e COUCHDB_USER=admin -e COUCHDB_PASSWORD=password treehouses/couchdb:3.5.3
 ```
 
 ## About OLE
