@@ -10,59 +10,76 @@ on:
         description: 'CouchDB version directory to build, e.g. 3.5.3'
         required: true
 
+permissions:
+  contents: read
+
 env:
   # A fork can publish to its own Docker Hub account by setting this repository variable
   DOCKER_REPO: ${{ vars.DOCKER_REPO || 'treehouses/couchdb' }}
   VERSION: ${{ inputs.version || github.ref_name }}
 
+# Actions and the QEMU image are pinned by commit and digest, because this job holds the Docker Hub login
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Pinned so a Planet change can't alter the tests between releases; bump it on purpose
+      - name: Checkout Planet's database setup for the tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-learning-exchange/planet
+          ref: fee8eb956cea4be0b6cb0e315bd6dfa253a135a3
+          path: planet
+          sparse-checkout: scripts
 
       - name: Strip the tag's v prefix
         run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # Apache publishes amd64 and arm64, so only 32-bit ARM is built here
-      - name: Build and push the arm/v7 image
+      # Apache publishes amd64 and arm64, so only 32-bit ARM is built here. It's pushed
+      # without a tag, so nothing is published until the tests pass. There's no build cache,
+      # so each release gets Debian's current packages; the SBOM lists them.
+      - name: Build and push the arm/v7 image by digest
         id: arm32
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./${{ env.VERSION }}
           platforms: linux/arm/v7
-          push: true
-          tags: ${{ env.DOCKER_REPO }}:${{ env.VERSION }}-arm32v7
-          cache-from: type=gha,scope=arm32v7
-          cache-to: type=gha,mode=max,scope=arm32v7
+          outputs: type=image,name=${{ env.DOCKER_REPO }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
 
-      # By digest, so another run pushing the same tag can't swap the image after its check
-      - name: Start the arm/v7 image before it goes into the multi-arch tag
+      - name: Test the arm/v7 image
         env:
-          ARM_DIGEST: ${{ steps.arm32.outputs.digest }}
+          IMAGE: ${{ env.DOCKER_REPO }}@${{ steps.arm32.outputs.digest }}
+          PLATFORM: linux/arm/v7
+          PLANET_SCRIPTS: ${{ github.workspace }}/planet/scripts
         run: |
-          docker run -d --name couchdb-check --platform linux/arm/v7 \
-            -e COUCHDB_USER=admin -e COUCHDB_PASSWORD=check "$DOCKER_REPO@$ARM_DIGEST"
-          timeout 300 sh -c 'until docker exec couchdb-check curl -sf http://127.0.0.1:5984/_up; do sleep 5; done' \
-            || { docker logs couchdb-check; exit 1; }
+          ./test.sh fresh "$IMAGE"
+          ./test.sh persist "$IMAGE"
+          ./test.sh upgrade "$IMAGE"
+          ./test.sh setup "$IMAGE"
 
-      - name: Create the multi-arch tag from our arm/v7 and Apache's amd64 and arm64
+      # --dry-run prints the index without pushing it, so the platforms are checked before the tag exists
+      - name: Publish the multi-arch tag from our arm/v7 and Apache's amd64 and arm64
         env:
           ARM_DIGEST: ${{ steps.arm32.outputs.digest }}
         run: |
@@ -71,17 +88,8 @@ jobs:
             docker buildx imagetools inspect "$official" --format '{{json .Manifest}}' \
               | jq -r --arg arch "$1" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest'
           }
-          amd64="$(digest amd64)"
-          arm64="$(digest arm64)"
-          [ -n "$amd64" ] && [ -n "$arm64" ] || { echo "$official has no amd64 or arm64 image"; exit 1; }
-          docker buildx imagetools create -t "$DOCKER_REPO:$VERSION" \
-            "$DOCKER_REPO@$ARM_DIGEST" \
-            "$official@$amd64" \
-            "$official@$arm64"
-
-      - name: Check there is exactly one image per platform
-        run: |
-          platforms="$(docker buildx imagetools inspect "$DOCKER_REPO:$VERSION" --format '{{json .Manifest}}' \
+          sources=("$DOCKER_REPO@$ARM_DIGEST" "$official@$(digest amd64)" "$official@$(digest arm64)")
+          platforms="$(docker buildx imagetools create --dry-run -t "$DOCKER_REPO:$VERSION" "${sources[@]}" \
             | jq -r '[.manifests[] | select(.platform.os == "linux") | .platform.architecture + (if .platform.architecture == "arm" then "/" + .platform.variant else "" end)] | sort | join(" ")')"
-          echo "$platforms"
-          [ "$platforms" = "amd64 arm/v7 arm64" ] || { echo "unexpected platforms"; exit 1; }
+          [ "$platforms" = "amd64 arm/v7 arm64" ] || { echo "unexpected platforms: $platforms"; exit 1; }
+          docker buildx imagetools create -t "$DOCKER_REPO:$VERSION" "${sources[@]}"
