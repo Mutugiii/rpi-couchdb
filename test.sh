@@ -39,7 +39,7 @@ admin_up() { # auth; CouchDB hashes the bootstrap admin after /_up already answe
 }
 wait_for() { # command...; five minutes, for QEMU
   for _ in $(seq 1 300); do "$@" && return 0; sleep 1; done
-  echo "CouchDB did not come up"; docker logs --tail 40 $NAME; exit 1
+  echo "timed out waiting for: $*"; docker logs --tail 40 $NAME; exit 1
 }
 start() { # image, [bootstrap admin: yes/no]
   local args=(-v "$ROOT/conf":/opt/couchdb/etc/local.d -v "$ROOT/data":/opt/couchdb/data -v "$ROOT/log":/opt/couchdb/var/log)
@@ -50,7 +50,15 @@ start() { # image, [bootstrap admin: yes/no]
 }
 stop() { docker logs $NAME > "$ROOT/couch.log" 2>&1; docker rm -f $NAME >/dev/null; }
 cfg() { curl -s -u "$1" "$URL/_node/_local/_config/$2"; }
-setcfg() { curl -s -u "$1" -X PUT "$URL/_node/_local/_config/$2" -d "$3" >/dev/null; }
+put() { # path, body, [curl args]: stops the test unless CouchDB accepts the write
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT "$URL/$1" -H 'Content-Type: application/json' -d "$2" "${@:3}")
+  case $code in 200|201|202) ;; *) echo "PUT $1 returned $code"; exit 1 ;; esac
+}
+setcfg() { put "_node/_local/_config/$2" "$3" -u "$1"; }
+userdbs() { # count: couch_peruser has made this many user databases
+  [ "$(curl -s -u $MGR $URL/_all_dbs | jq '[.[] | select(startswith("userdb-"))] | length')" = "$1" ]
+}
 planet_setup() { # [admin args]
   (cd "${PLANET_SCRIPTS:?set PLANET_SCRIPTS to a spare checkout of Planet scripts/}" && bash couchdb-setup.sh "$@" -p $PORT -h 127.0.0.1)
 }
@@ -71,11 +79,10 @@ snapshot() { # auth: state to compare before and after a move
   views "$1" '^_'
 }
 seed() { # auth: a learner, a satellite-readable tablet_users doc, a voice and a resource
-  curl -s -u "$1" -X PUT $URL/_users/org.couchdb.user:learner1 -H 'Content-Type: application/json' \
-    -d '{"name":"learner1","password":"learner-pass","roles":["learner"],"type":"user"}' >/dev/null
-  curl -s -u "$1" -X PUT $URL/news/voice1 -H 'Content-Type: application/json' -d '{"message":"hi","viewIn":[{"_id":"x","section":"community"}],"time":1}' >/dev/null
-  curl -s -u "$1" -X PUT $URL/resources/res1 -H 'Content-Type: application/json' -d '{"title":"r","isDownloadable":true}' >/dev/null
-  curl -s -u "$1" -X PUT $URL/tablet_users/learner1 -H 'Content-Type: application/json' -d '{"name":"learner1"}' >/dev/null
+  put _users/org.couchdb.user:learner1 '{"name":"learner1","password":"learner-pass","roles":["learner"],"type":"user"}' -u "$1"
+  put news/voice1 '{"message":"hi","viewIn":[{"_id":"x","section":"community"}],"time":1}' -u "$1"
+  put resources/res1 '{"title":"r","isDownloadable":true}' -u "$1"
+  put tablet_users/learner1 '{"name":"learner1"}' -u "$1"
 }
 access() { # what non-admins can reach
   echo "learner reads news: $(curl -s -o /dev/null -w '%{http_code}' -u learner1:learner-pass $URL/news/voice1)"
@@ -91,7 +98,7 @@ snapreal() { # auth: every database's counts and security, Planet's config, ever
   done
   echo "admins $(cfg "$1" admins | jq -c 'keys')"
   for k in satellite couch_peruser couch_httpd_auth/users_db_public couch_httpd_auth/public_fields chttpd_auth/users_db_public; do
-    echo "cfg $k $(cfg "$1" $k | jq -cS 'if type == "object" then keys else . end')"
+    echo "cfg $k $(cfg "$1" $k | jq -cS .)"
   done
   views "$1" '^_\|^userdb-'
 }
@@ -111,7 +118,7 @@ fresh)
 persist)
   start "$IMG"
   # as on any Planet box; without _users, couch_peruser switches itself off at start
-  curl -s -u $BOOT -X PUT $URL/_users >/dev/null
+  put _users '' -u $BOOT
   setcfg $BOOT satellite/pin '"1234"'
   setcfg $BOOT chttpd_auth/users_db_public '"true"'
   setcfg $BOOT couch_peruser/enable '"true"'
@@ -129,11 +136,12 @@ upgrade)
   # 2.3.1 in admin party, set up the way Planet's configuration page does it
   start "$OLD" no
   planet_setup > "$ROOT/setup-2.3.1.log" 2>&1
-  curl -s -X PUT $URL/_node/nonode@nohost/_config/satellite/pin -d '"sat-pin"' >/dev/null
-  curl -s -X PUT $URL/_node/nonode@nohost/_config/admins/manager -d '"mgr-pass"' >/dev/null
-  curl -s -u $MGR -X PUT $URL/_users/org.couchdb.user:satellite -H 'Content-Type: application/json' \
-    -d '{"name":"satellite","password":"sat-pin","roles":["learner"],"type":"user"}' >/dev/null
+  put _node/nonode@nohost/_config/satellite/pin '"sat-pin"'
+  put _node/nonode@nohost/_config/admins/manager '"mgr-pass"'
+  put _users/org.couchdb.user:satellite '{"name":"satellite","password":"sat-pin","roles":["learner"],"type":"user"}' -u $MGR
   seed $MGR
+  # couch_peruser waits a few seconds after Planet's setup switches it on before making these
+  wait_for userdbs 2
   snapshot $MGR > "$ROOT/before.txt"; access > "$ROOT/access-before.txt"
   # without COUCHDB_USER, as the README says for a box that already has an admin
   stop; start "$IMG" no
