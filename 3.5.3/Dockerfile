@@ -1,7 +1,7 @@
 # The Dockerfile is Licensed under GNU AFFERO GENERAL PUBLIC LICENSE Version 3
 
 # CouchDB for 32-bit ARM, which Apache doesn't publish. Only the build stage
-# differs from apache/couchdb-docker 3.5.3 (commit a61e7b8f): it compiles the
+# differs from apache/couchdb-docker 3.5.3 (commit a61e7b8f, Apache License 2.0): it compiles the
 # signed release where Apache installs its .deb. The runtime stage,
 # docker-entrypoint.sh, vm.args and 10-docker-default.ini follow Apache's (bar
 # switching off cfile on 32-bit), so this image behaves like the official amd64
@@ -10,6 +10,9 @@
 FROM debian:trixie-slim AS build
 
 ENV COUCHDB_VERSION=3.5.3
+# From Apache's apache-couchdb-3.5.3.tar.gz.sha256. The signature proves who
+# released the tarball; the hash pins which release it is.
+ENV COUCHDB_SHA256=ae0bb374cc89900d6cb1dfb8d8e80c799186dcf2d143ca886296c230af420896
 # CouchDB release managers' keys. KEYS only supplies key material: a release
 # signed by any other key, or by an expired or revoked one, fails the build.
 ENV GPG_KEYS="0BD7A98499C4AB41C910EE65FC04DFBC9657A78E D2B17F9DA23C0A10991AF2E3D9EE01E47852AEE4"
@@ -36,6 +39,7 @@ RUN set -eux; \
     dist="https://archive.apache.org/dist/couchdb"; \
     curl -fsSL -o /tmp/KEYS "$dist/KEYS"; \
     curl -fsSL -o /tmp/couchdb.tar.gz "$dist/source/$COUCHDB_VERSION/apache-couchdb-$COUCHDB_VERSION.tar.gz"; \
+    echo "$COUCHDB_SHA256  /tmp/couchdb.tar.gz" | sha256sum -c -; \
     curl -fsSL -o /tmp/couchdb.tar.gz.asc "$dist/source/$COUCHDB_VERSION/apache-couchdb-$COUCHDB_VERSION.tar.gz.asc"; \
     export GNUPGHOME="$(mktemp -d)"; \
     gpg --batch --import /tmp/KEYS; \
